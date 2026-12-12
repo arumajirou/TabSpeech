@@ -69,6 +69,9 @@ function stopPreview() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   preview = previewUrl = null;
 }
+el('volume').oninput = () => {
+  if (preview) preview.volume = vvNumber(el('volume').value,1,0,1);
+};
 el('stop').onclick = stopPreview;
 el('reload').onclick = () => { stopPreview(); return speakers(el('speaker').value || preferredSpeaker); };
 el('port').onchange = () => { stopPreview(); return speakers(preferredSpeaker); };
@@ -89,6 +92,7 @@ el('test').onclick = async () => {
     if (own.signal.aborted) return;
     previewUrl = URL.createObjectURL(blob);
     preview = new Audio(previewUrl);
+    preview.volume = vvNumber(el('volume').value,1,0,1);
     preview.onended = stopPreview;
     await preview.play();
     if (!own.signal.aborted) status('VOICEVOX preview');

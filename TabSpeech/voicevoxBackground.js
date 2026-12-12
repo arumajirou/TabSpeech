@@ -102,6 +102,16 @@ EndSpeechEventHandler = request => vvSerial(async () => {
     chromeTabsSendMessageWrap(active.tabId,{type:'Speech_OnEnd',event:{}});
   }
 });
+// 保存したVOICEVOX音量を現在の発話へ反映する。発話IDで古い通知を除外する。
+chrome.storage.onChanged.addListener((changes,area) => {
+  if (area !== 'local' || !changes.vvSettings || changes.vvSettings.newValue?.volume === changes.vvSettings.oldValue?.volume) return;
+  vvSerial(async () => {
+    const active = await vvActive();
+    if (!active || !await hasOffscreenDocument()) return;
+    const settings = (await chrome.storage.local.get('vvSettings')).vvSettings || {};
+    await chrome.runtime.sendMessage({type:'VVSetVolume',target:'offscreen',id:active.id,volume:settings.volume});
+  });
+});
 // offscreenではruntimeメッセージだけを利用し、Native Messagingはworkerで実行する。
 chrome.runtime.onConnect.addListener(port => {
   if (port.name !== 'vv-media' || port.sender?.url !== chrome.runtime.getURL(speechHtmlPath)) return;

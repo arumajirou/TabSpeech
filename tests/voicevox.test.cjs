@@ -57,6 +57,19 @@ test('both synthesis calls use the selected port', async () => {
     assert.ok(urls[1].startsWith('http://127.0.0.1:50022/synthesis?'));
   } finally { delete ctx.fetch; }
 });
+test('synthesis stays at unity gain for every playback volume', async () => {
+  ctx.AbortSignal = AbortSignal;
+  ctx.URLSearchParams = URLSearchParams;
+  const scales = [];
+  ctx.fetch = async (url,options) => {
+    if (url.includes('/synthesis?')) scales.push(JSON.parse(options.body).volumeScale);
+    return {ok:true,json:async()=>({}),blob:async()=> 'wave'};
+  };
+  try {
+    for (const volume of ['0','0.25','1']) await ctx.vvWave('test',{speaker:3,volume});
+    assert.deepEqual(scales,[1,1,1]);
+  } finally { delete ctx.fetch; }
+});
 test('numeric settings', () => {
   assert.equal(ctx.vvNumber('bad',1,0,2),1);
   assert.equal(ctx.vvNumber(10,1,0,2),2);
