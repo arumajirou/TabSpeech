@@ -1,0 +1,96 @@
+// 手動読み上げを維持し、自動発話は同じ排他キューに追加する。
+importScripts('voicevoxBackground.js');
+const autoPorts = new Map();
+const autoKey = 'vvAutoReadChatGPT';
+const autoOrigin = url => { try { return ['https://chatgpt.com','https://chat.openai.com'].includes(new URL(url).origin); } catch (_) { return false; } };
+function autoReply(record,message) { try { record.port.postMessage(message); } catch (_) {} }
+function autoCancelAll() {
+  for (const record of autoPorts.values()) { record.token = null; autoReply(record,{type:'cancel'}); }
+}
+const autoManualStart = SendStartSpeechEvent;
+SendStartSpeechEvent = (...args) => { autoCancelAll(); return autoManualStart(...args); };
+const autoManualKick = RunStartSpeech;
+RunStartSpeech = (...args) => {
+  autoCancelAll();
+  vvSerial(async()=>{ if ((await vvActive())?.autoOwner) await vvClose(); });
+  return autoManualKick(...args);
+};
+const autoManualStop = RunStopSpeech;
+RunStopSpeech = (...args) => { autoCancelAll(); return autoManualStop(...args); };
+OnBoundaryEventHandler = request => vvSerial(async()=>{
+  const active = await vvActive();
+  if (!active || active.id !== request.id || active.tabId !== request.tabId) return;
+  if (!active.autoOwner) vvOriginalBoundary(request);
+  if (request.metrics) {
+    const vvLastTiming = {...request.metrics,totalMs:Date.now()-active.startedAt};
+    await chrome.storage.session.set({vvLastTiming});
+    console.info('TabSpeech latency', vvLastTiming);
+  }
+});
+EndSpeechEventHandler = request => vvSerial(async()=>{
+  const active = await vvActive();
+  if (!active || active.id !== request.id || active.tabId !== request.tabId) return;
+  await vvClose();
+  if (active.autoOwner) {
+    const record = autoPorts.get(active.autoOwner);
+    if (request.error) await vvBadge(request.error);
+    if (record) autoReply(record,{type:'result',token:active.autoToken,seq:active.autoSeq,ok:!request.error,error:request.error});
+    return;
+  }
+  if (request.error) {
+    chromeTabsSendMessageWrap(active.tabId,{type:'StopSpeech'});
+    await vvBadge(request.error);
+  } else chromeTabsSendMessageWrap(active.tabId,{type:'Speech_OnEnd',event:{}});
+});
+function autoClose(record,token) {
+  return vvSerial(async()=>{
+    const active = await vvActive();
+    if (active?.autoOwner === record.owner && (!token || active.autoToken === token)) await vvClose();
+  });
+}
+chrome.runtime.onConnect.addListener(port=>{
+  if (port.name !== 'vv-auto-chatgpt') return;
+  const sender = port.sender;
+  if (sender?.frameId !== 0 || !Number.isInteger(sender?.tab?.id) || !autoOrigin(sender.url)) { port.disconnect(); return; }
+  const record = {port,owner:crypto.randomUUID(),tabId:sender.tab.id,token:null,lastSeq:0};
+  autoPorts.set(record.owner,record);
+  port.onDisconnect.addListener(()=>{
+    record.token = null; autoPorts.delete(record.owner); autoClose(record);
+  });
+  port.onMessage.addListener(message=>{
+    if (!message || typeof message.token !== 'string' || message.token.length !== 36) return;
+    if (message.type === 'arm') {
+      const prior = record.token;
+      record.token = message.token; record.lastSeq = 0;
+      if (prior) autoClose(record,prior);
+      return;
+    }
+    if (message.type === 'cancel') {
+      if (record.token === message.token) record.token = null;
+      autoClose(record,message.token); return;
+    }
+    if (message.type !== 'segment' || !Number.isInteger(message.seq) || typeof message.text !== 'string' || !message.text.trim() || message.text.length > 1600) return;
+    vvSerial(async()=>{
+      const fail = error => autoReply(record,{type:'result',token:message.token,seq:message.seq,ok:false,error});
+      if (record.token !== message.token || message.seq !== record.lastSeq+1) { fail('AUTO_CANCELLED'); return; }
+      try {
+        const settings = await chrome.storage.local.get([autoKey,'vvSettings']);
+        const tab = await chrome.tabs.get(record.tabId);
+        const win = await chrome.windows.get(tab.windowId);
+        if (record.token !== message.token || settings[autoKey] !== true || settings.vvSettings?.engine !== 'voicevox' || !tab.active || !win.focused || !autoOrigin(tab.url)) { fail('AUTO_NOT_ALLOWED'); return; }
+        if (await vvActive()) { fail('AUTO_BUSY'); return; }
+        if (record.token !== message.token) { fail('AUTO_CANCELLED'); return; }
+        record.lastSeq = message.seq;
+        const id = crypto.randomUUID();
+        await vvBadge('');
+        await chrome.storage.session.set({vvActive:{id,tabId:record.tabId,startedAt:Date.now(),autoOwner:record.owner,autoToken:message.token,autoSeq:message.seq}});
+        await setupOffscreenDocument(speechHtmlPath);
+        await chrome.runtime.sendMessage({type:'StartSpeech',target:'offscreen',tabId:record.tabId,speechText:message.text,voiceSetting:{vv:settings.vvSettings,id}});
+      } catch (_) {
+        offScreenDocumentCreating = null;
+        if ((await vvActive())?.autoOwner === record.owner) await vvClose();
+        await vvBadge('AUTO_FAILED'); fail('AUTO_FAILED');
+      }
+    });
+  });
+});
