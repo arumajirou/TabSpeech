@@ -1,7 +1,7 @@
 // 回答の追記を監視する。確定済み位置より前が変わった場合は安全停止する。
 class AutoReadCursor {
   constructor() { this.sent = ''; this.previous = ''; this.finished = false; }
-  update(text, complete = false) {
+  update(text, complete = false, flush = false) {
     if (this.finished) return [];
     if (typeof text !== 'string' || text.length > 24000 || !text.startsWith(this.sent)) throw new Error('AUTO_TEXT_CHANGED_OR_LIMIT');
     let stable = text.length;
@@ -12,7 +12,7 @@ class AutoReadCursor {
     this.previous = text;
     const ready = text.slice(this.sent.length, stable);
     const boundaries = [...text.slice(this.sent.length).matchAll(/[。！？!?](?:[」』】）)]*)|\.(?=\s|$)|\n/g)].filter(m => m.index + m[0].length <= ready.length);
-    const end = complete ? ready.length : boundaries.length ? boundaries.at(-1).index + boundaries.at(-1)[0].length : 0;
+    const end = complete || flush ? ready.length : boundaries.length ? boundaries.at(-1).index + boundaries.at(-1)[0].length : 0;
     if (!end) { if (complete) this.finished = true; return []; }
     const part = ready.slice(0, end);
     const chunks = [];
@@ -33,14 +33,27 @@ class AutoReadCursor {
     return chunks;
   }
 }
-if (typeof module !== 'undefined' && module.exports) module.exports = {AutoReadCursor};
+// 新UIでは送信前の回答IDと末尾位置を基準に、新しい回答だけを選ぶ。
+function autoFreshResponse(entries, oldIds, anchor) {
+  const index = anchor ? entries.findIndex(e => e.id === anchor) : -1;
+  if (anchor && index < 0) return null;
+  const fresh = entries.slice(index + 1).filter(e => e.modern && e.id && !oldIds.has(e.id));
+  return fresh.length === 1 ? fresh[0] : null;
+}
+if (typeof module !== 'undefined' && module.exports) module.exports = {AutoReadCursor,autoFreshResponse};
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
   // 初期対応はChatGPTのみ。未認識のDOMからページ全体を読むことはない。
   const key = 'vvAutoReadChatGPT';
-  const selector = '[data-message-author-role][data-message-id]';
-  const nodes = () => [...document.querySelectorAll(selector)];
-  const role = node => node.getAttribute('data-message-author-role');
-  const id = node => node.getAttribute('data-message-id');
+  const modernSelector = '[data-chatgpt-assistant-response]';
+  const selector = '[data-message-author-role][data-message-id],' + modernSelector;
+  const nodes = () => [...document.querySelectorAll(selector)].filter(n => !n.parentElement?.closest(selector));
+  const modern = node => node.matches(modernSelector);
+  const role = node => modern(node) ? 'assistant' : node.getAttribute('data-message-author-role');
+  const id = node => node?.getAttribute('data-message-id') || node?.querySelector('[data-chatgpt-selection-message-id]')?.getAttribute('data-chatgpt-selection-message-id') || node?.querySelector('[data-dil-message-id]')?.getAttribute('data-dil-message-id') || null;
+  const inputSelector = '#prompt-textarea,[role="textbox"][contenteditable="true"]';
+  const visible = n => !!n?.getClientRects().length && !n.closest('details,[hidden],[aria-hidden="true"]');
+  const buttonMatches = (button, pattern) => [button.getAttribute('aria-label'),button.getAttribute('title')].some(v => v && pattern.test(v.trim()));
+  const isGenerating = () => [...document.querySelectorAll('button')].some(b => visible(b) && !b.disabled && (b.matches('[data-testid="stop-button"],[data-testid="stop-streaming-button"]') || buttonMatches(b,/^(stop generating|stop responding|stop response|生成を停止(?:する)?|回答を停止(?:する)?|応答を停止(?:する)?)$/i)));
   const latestUser = list => list.filter(n => role(n) === 'user').at(-1);
   let enabled = false, port, turn, timer, scheduled, pending = [], busy = null;
   const button = document.createElement('button');
@@ -70,7 +83,7 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
     });
     own.onDisconnect.addListener(() => {
       void chrome.runtime.lastError;
-      if (port === own) { port = undefined; cancel(false); }
+      if (port === own) { port = undefined; cancel(false); label('停止: 接続切断'); }
     });
   }
   function pump() {
@@ -82,23 +95,27 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
     catch (_) { cancel(false); }
   }
   function extract(node) {
-    const roots = [...node.querySelectorAll('.markdown')].filter(n => !n.closest('details,[hidden],[aria-hidden="true"]') && n.getClientRects().length);
-    if (roots.length !== 1) return '';
-    const copy = roots[0].cloneNode(true);
-    copy.querySelectorAll('pre,code,button,svg,details,[hidden],[aria-hidden="true"]').forEach(n => n.remove());
-    copy.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,tr,br').forEach(n => n.append('\n'));
-    return copy.textContent.replace(/[ \t\r]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{2,}/g,'\n').trim();
+    let roots = modern(node) ? [...node.querySelectorAll('[data-response-body] [data-dil-response]')] : [...node.querySelectorAll('.markdown')];
+    if (modern(node) && !roots.length) roots = [...node.querySelectorAll('[data-response-body] [data-markdown-text-style]')];
+    roots = roots.filter(n => visible(n) && !roots.some(other => other !== n && other.contains(n)));
+    return roots.map(root => {
+      const copy = root.cloneNode(true);
+      copy.querySelectorAll('pre,code,button,svg,details,[hidden],[aria-hidden="true"],[role="button"],iframe').forEach(n => n.remove());
+      copy.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,tr,br').forEach(n => n.append('\n'));
+      return copy.textContent;
+    }).join('\n').replace(/[ \t\r]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{2,}/g,'\n').trim();
   }
   function arm() {
     if (!enabled || document.visibilityState !== 'visible') return;
+    if (turn && !turn.assistant && Date.now()-turn.armedAt < 750) return;
     cancel();
     try {
       connect();
       const list = nodes();
-      turn = {token:crypto.randomUUID(),seq:0,route:location.pathname,userBefore:id(latestUser(list) || document.body),user:null,assistant:null,oldIds:new Set(list.map(id)),cursor:new AutoReadCursor(),until:Date.now()+300000,lastText:'',changedAt:Date.now(),sawGenerating:false,lastScan:0};
+      turn = {token:crypto.randomUUID(),seq:0,route:location.pathname,userBefore:id(latestUser(list)),user:null,assistant:null,anchor:id(list.filter(n => role(n) === 'assistant').at(-1)),oldIds:new Set(list.map(id).filter(Boolean)),cursor:new AutoReadCursor(),until:Date.now()+300000,lastText:'',changedAt:Date.now(),sawGenerating:false,lastScan:0,armedAt:Date.now(),heartbeat:Date.now()};
       port.postMessage({type:'arm',token:turn.token});
       timer = setInterval(scan,250);
-      label('待機');
+      label('送信検知・回答待ち');
     } catch (_) { cancel(false); }
   }
   function scan() {
@@ -110,39 +127,53 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
       if (turn.route === '/' && /^\/c\/[^/]+$/.test(location.pathname)) turn.route = location.pathname;
       else { cancel(); return; }
     }
+    if (Date.now()-turn.heartbeat >= 10000) {
+      turn.heartbeat = Date.now();
+      try { port.postMessage({type:'heartbeat',token:turn.token}); } catch (_) { cancel(false); return; }
+    }
     if (turn.cursor.finished) { pump(); return; }
     const list = nodes();
     const user = latestUser(list);
-    if (!user || id(user) === turn.userBefore) return;
-    if (turn.user && turn.user !== id(user)) { cancel(); return; }
-    turn.user = id(user);
-    const assistant = list.slice(list.indexOf(user)+1).filter(n => role(n) === 'assistant' && !turn.oldIds.has(id(n))).at(-1);
-    if (!assistant) { if (turn.assistant) cancel(); return; }
+    const candidate = autoFreshResponse(list.filter(n => role(n) === 'assistant').map(node => ({node,id:id(node),modern:modern(node)})),turn.oldIds,turn.anchor);
+    let assistant = candidate?.node;
+    if (!assistant && user && id(user) && id(user) !== turn.userBefore) {
+      if (turn.user && turn.user !== id(user)) { cancel(); return; }
+      turn.user = id(user);
+      assistant = list.slice(list.indexOf(user)+1).filter(n => !modern(n) && role(n) === 'assistant' && id(n) && !turn.oldIds.has(id(n))).at(-1);
+    }
+    if (!assistant) { if (turn.assistant) cancel(); else label('新規回答待ち'); return; }
     if (turn.assistant && turn.assistant !== id(assistant)) { cancel(); return; }
     turn.assistant = id(assistant);
     const text = extract(assistant);
-    if (!text) { if (turn.cursor.sent) cancel(); return; }
-    const generating = [...document.querySelectorAll('button[data-testid="stop-button"],button[data-testid="stop-streaming-button"]')].some(n => n.getClientRects().length && !n.disabled);
+    if (!text) { if (turn.cursor.sent) cancel(); else label('回答本文待ち'); return; }
+    const generating = isGenerating();
     if (generating) turn.sawGenerating = true;
     if (text !== turn.lastText) { turn.changedAt = Date.now(); turn.lastText = text; }
     const copy = assistant.closest('article,[data-testid^="conversation-turn-"]')?.querySelector('[data-testid="copy-turn-action-button"]');
     const complete = !generating && !!copy && Date.now()-turn.changedAt >= 750;
     // 過去回答の読み上げを避けるため、生成中の信号または新規回答の完了信号が必須。
-    if (!turn.sawGenerating && !complete) return;
+    if (!modern(assistant) && !turn.sawGenerating && !complete) { label('生成状態待ち'); return; }
+    // 新UIでは停止ボタンの識別子が不明でも新規回答の安定文を読む。末尾は無更新時に送るが完了とはみなさない。
+    const flush = modern(assistant) && !generating && Date.now()-turn.changedAt >= 3000;
     try {
-      pending.push(...turn.cursor.update(text,complete));
+      pending.push(...turn.cursor.update(text,complete,flush));
       if (pending.length > 32 || pending.reduce((n,s)=>n+s.length,0)>16000) throw new Error('AUTO_QUEUE_LIMIT');
       if (pending.length || busy !== null) label('読み上げ');
+      else label('回答追記待ち');
       pump();
     } catch (_) { cancel(); label('停止: 回答変更/上限'); }
   }
   // 実際の送信操作以降の新しいユーザー発言と回答だけを対象にする。
   document.addEventListener('click',event => {
-    if (event.isTrusted && event.target.closest?.('button[data-testid="send-button"]')) arm();
+    const b = event.target.closest?.('button');
+    if (!event.isTrusted || !b || b.disabled) return;
+    const form = b.closest('form');
+    if (b.matches('[data-testid="send-button"]') || buttonMatches(b,/^(send|send message|send prompt|送信|送信する|メッセージを送信(?:する)?)$/i) || (b.type === 'submit' && form?.querySelector(inputSelector))) arm();
   },true);
   document.addEventListener('keydown',event => {
-    if (event.isTrusted && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.target.closest?.('#prompt-textarea')) arm();
+    if (event.isTrusted && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.target.closest?.(inputSelector)) arm();
   },true);
+  document.addEventListener('submit',event=>{ if (event.isTrusted && event.target.querySelector?.(inputSelector)) arm(); },true);
   document.addEventListener('visibilitychange',()=>{ if (document.hidden) cancel(); });
   const observer = new MutationObserver(()=>{
     if (turn && !scheduled) scheduled = setTimeout(()=>{ scheduled = undefined; scan(); },250);

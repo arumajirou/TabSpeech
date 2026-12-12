@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {AutoReadCursor} = require('../TabSpeech/autoReadContent.js');
+const {AutoReadCursor,autoFreshResponse} = require('../TabSpeech/autoReadContent.js');
 test('first stable sentence before completion',()=>{
   const c = new AutoReadCursor();
   assert.deepEqual(c.update('最初の文。次'),[]);
@@ -43,4 +43,28 @@ test('stable prefix ending in decimal point is not a sentence boundary',()=>{
   assert.deepEqual(c.update('値は3.14です'),[]);
   assert.deepEqual(c.update('値は3.14です。'),[]);
   assert.deepEqual(c.update('値は3.14です。次'),['値は3.14です。']);
+});
+test('modern response selection excludes history and requires the last known anchor',()=>{
+  const prior = {id:'old',modern:true};
+  const next = {id:'new',modern:true};
+  const old = new Set(['old']);
+  assert.equal(autoFreshResponse([prior],old,'old'),null);
+  assert.equal(autoFreshResponse([next,prior],old,'old'),null);
+  assert.equal(autoFreshResponse([next],old,'old'),null);
+  assert.equal(autoFreshResponse([prior,next],old,'old'),next);
+  assert.equal(autoFreshResponse([prior,next,{id:'other',modern:true}],old,'old'),null);
+  assert.equal(autoFreshResponse([prior,{id:null,modern:true}],old,'old'),null);
+});
+test('modern response in a new empty conversation can be identified',()=>{
+  const next = {id:'new',modern:true};
+  assert.equal(autoFreshResponse([next],new Set(),null),next);
+  assert.equal(autoFreshResponse([{id:'old',modern:false}],new Set(),null),null);
+});
+test('idle tail flush does not finalize the response or repeat it',()=>{
+  const c = new AutoReadCursor();
+  c.update('末尾');
+  assert.deepEqual(c.update('末尾',false,true),['末尾']);
+  assert.equal(c.finished,false);
+  assert.deepEqual(c.update('末尾',false,true),[]);
+  assert.deepEqual(c.update('末尾。次の文。',true),['。次の文。']);
 });
