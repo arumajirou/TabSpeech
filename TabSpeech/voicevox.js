@@ -1,5 +1,7 @@
 // VOICEVOXは固定のループバックAPIのみを使用する。
-const VV_BASE = 'http://127.0.0.1:50021';
+function vvBase(port) {
+  return String(port) === '50022' ? 'http://127.0.0.1:50022' : 'http://127.0.0.1:50021';
+}
 function vvNumber(value, fallback, min, max) {
   const n = Number(value ?? fallback);
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
@@ -20,22 +22,22 @@ function vvChunks(text) {
   if (part.trim()) chunks.push({text:part,index:offset});
   return chunks;
 }
-async function vvFetch(path, options = {}, signal) {
+async function vvFetch(path, options = {}, signal, port) {
   const timeout = AbortSignal.timeout(60000);
-  const response = await fetch(VV_BASE + path,{...options,signal:signal ? AbortSignal.any([signal,timeout]) : timeout,redirect:'error',credentials:'omit'});
+  const response = await fetch(vvBase(port) + path,{...options,signal:signal ? AbortSignal.any([signal,timeout]) : timeout,redirect:'error',credentials:'omit'});
   if (!response.ok) throw new Error('VOICEVOX_HTTP_' + response.status);
   return response;
 }
 async function vvWave(text, settings, signal) {
   const speaker = vvNumber(settings.speaker,3,0,2147483647);
   if (!Number.isInteger(speaker)) throw new Error('INVALID_SPEAKER');
-  const q = await vvFetch('/audio_query?' + new URLSearchParams({text,speaker}),{method:'POST'},signal);
+  const q = await vvFetch('/audio_query?' + new URLSearchParams({text,speaker}),{method:'POST'},signal,settings.port);
   const query = await q.json();
   query.speedScale = vvNumber(settings.speed,1,0.5,2);
   query.pitchScale = vvNumber(settings.pitch,0,-0.15,0.15);
   query.intonationScale = vvNumber(settings.intonation,1,0,2);
   query.volumeScale = vvNumber(settings.volume,1,0,1);
-  const result = await vvFetch('/synthesis?' + new URLSearchParams({speaker}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(query)},signal);
+  const result = await vvFetch('/synthesis?' + new URLSearchParams({speaker}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(query)},signal,settings.port);
   return result.blob();
 }
 // 合成は常に1件ずつ。再生中は次の1件だけを保持する。

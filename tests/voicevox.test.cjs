@@ -36,6 +36,27 @@ test('prefetch failure is delivered when consumed', async () => {
   assert.equal((await waves.next()).value.blob,'a');
   await assert.rejects(waves.next(), /failed/);
 });
+test('only approved loopback ports are allowed', () => {
+  assert.equal(ctx.vvBase(), 'http://127.0.0.1:50021');
+  assert.equal(ctx.vvBase(50022), 'http://127.0.0.1:50022');
+  assert.equal(ctx.vvBase('50022'), 'http://127.0.0.1:50022');
+  assert.equal(ctx.vvBase('https://example.org'), 'http://127.0.0.1:50021');
+});
+test('both synthesis calls use the selected port', async () => {
+  const urls = [];
+  ctx.AbortSignal = AbortSignal;
+  ctx.URLSearchParams = URLSearchParams;
+  ctx.fetch = async url => {
+    urls.push(url);
+    return {ok:true, json:async () => ({}), blob:async () => 'wave'};
+  };
+  try {
+    assert.equal(await ctx.vvWave('test',{port:'50022',speaker:3}), 'wave');
+    assert.equal(urls.length,2);
+    assert.ok(urls[0].startsWith('http://127.0.0.1:50022/audio_query?'));
+    assert.ok(urls[1].startsWith('http://127.0.0.1:50022/synthesis?'));
+  } finally { delete ctx.fetch; }
+});
 test('numeric settings', () => {
   assert.equal(ctx.vvNumber('bad',1,0,2),1);
   assert.equal(ctx.vvNumber(10,1,0,2),2);

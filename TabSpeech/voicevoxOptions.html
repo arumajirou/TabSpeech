@@ -3,7 +3,7 @@
 <h1>TabSpeech VOICEVOX</h1>
 <p><a href="options.html">従来の設定 / Original settings</a></p>
 <p><label>音声エンジン / Engine <select id="engine"><option value="web">Web Speech API</option><option value="voicevox">VOICEVOX</option></select></label></p>
-<p>API: http://127.0.0.1:50021</p>
+<p><label>ローカルAPI / Local API <select id="port"><option value="50021">127.0.0.1:50021 (既存 / Existing)</option><option value="50022">127.0.0.1:50022 (検証 / Test)</option></select></label></p>
 <p><label>話者 / Speaker <select id="speaker"></select></label> <button id="reload">話者一覧取得 / Reload</button></p>
 <p><label>速度 / Speed <input id="speed" type="number" min="0.5" max="2" step="0.05" value="1"></label></p>
 <p><label>音高 / Pitch <input id="pitch" type="number" min="-0.15" max="0.15" step="0.01" value="0"></label></p>
