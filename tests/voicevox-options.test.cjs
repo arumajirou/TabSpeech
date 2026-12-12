@@ -66,3 +66,23 @@ test('late old failure cannot overwrite current port success',async()=>{
   assert.equal(e.speaker.value,'3');
   assert.equal(e.save.disabled,false);
 });
+test('0.26.2 streaming_talk styles are selectable and saved',async()=>{
+  const {elements:e,requests:r,saved}=setup({engine:'voicevox',port:'50022',speaker:'3'});
+  await tick();
+  assert.equal(r[0].port,'50022');
+  r[0].resolve([{name:'Voice',styles:Array.from({length:128},(_,id)=>({id,name:'Talk',type:'streaming_talk'}))}]);
+  await tick();
+  assert.equal(e.speaker.options.length,128);
+  assert.equal(e.speaker.value,'3');
+  assert.equal(e.test.disabled,false);
+  assert.match(e.status.textContent,/Loaded: 128 styles/);
+  await e.save.onclick();
+  assert.equal(saved[0].vvSettings.speaker,'3');
+});
+test('mixed response keeps talk and streaming_talk only',async()=>{
+  const {elements:e,requests:r}=setup();
+  await tick();
+  r[0].resolve([{name:'Voice',styles:['talk','streaming_talk','sing','frame_decode','singing_teacher'].map((type,id)=>({id,name:type,type}))}]);
+  await tick();
+  assert.deepEqual(e.speaker.options.map(o=>o.value).join(','),'0,1');
+});

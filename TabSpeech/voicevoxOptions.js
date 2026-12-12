@@ -26,7 +26,7 @@ function talkStyles(result) {
   for (const character of result) {
     if (!Array.isArray(character?.styles)) continue;
     for (const style of character.styles) {
-      if (!style || (style.type && style.type !== 'talk') || !Number.isInteger(style.id) || style.id < 0) continue;
+      if (!style || (style.type && !['talk','streaming_talk'].includes(style.type)) || !Number.isInteger(style.id) || style.id < 0) continue;
       styles.push({id:String(style.id),label:String(character.name) + ' / ' + String(style.name)});
     }
   }
