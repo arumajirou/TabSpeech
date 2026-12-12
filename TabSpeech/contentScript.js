@@ -64,7 +64,7 @@ function ResumeSpeech(){
 }
 
 function CreateVoiceSettingFromMessage(message) {
-  return CreateVoiceSetting(message.lang, message.voice, message.pitch, message.rate, message.volume, message.isScrollEnabled, message.isAutopagerizeContinueEnabled, message.convertTable, message.regexpConvertTable, message.scrollPositionRatio, message.scrollDeadZoneRatio);
+  return {...CreateVoiceSetting(message.lang, message.voice, message.pitch, message.rate, message.volume, message.isScrollEnabled, message.isAutopagerizeContinueEnabled, message.convertTable, message.regexpConvertTable, message.scrollPositionRatio, message.scrollDeadZoneRatio),vvRequestId:message.vvRequestId};
 }
 
 function CreateVoiceSetting(lang, voice, pitch, rate, volume, isScrollEnabled, isAutopagerizeContinueEnabled, convertTable, regexpConvertTable, scrollPositionRatio, scrollDeadZoneRatio){
@@ -1018,6 +1018,7 @@ chrome.runtime.onMessage.addListener(
     //console.log("onMessage", message, sender, sendResponse);
     switch(message.type){
     case "KickSpeech":
+      isRepeat = false;
       isStopped = false;
       console.log("KickSpeech", message);
       notifyIfNothingToSpeak(runSpeech(
@@ -1036,6 +1037,7 @@ chrome.runtime.onMessage.addListener(
       ));
       break;
     case "KickSpeechOnlySelected":
+      isRepeat = false;
       isStopped = false;
       console.log("KickSpeechOnlySelected", message);
       notifyIfNothingToSpeak(runSpeech(

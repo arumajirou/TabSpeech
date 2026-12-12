@@ -48,3 +48,27 @@ document.getElementById("RepeatModeSpeechButton").onclick = RepeatModeSpeechButt
 document.getElementById("OpenOptionsPage").onclick = OpenOptionsPageButtonClicked;
 
 localizeHtmlPage();
+
+// ポップアップ内で音量を保存するため、別タブへの移動が不要。
+(() => {
+  const slider = document.getElementById('vvVolume');
+  const value = document.getElementById('vvVolumeValue');
+  const status = document.getElementById('vvVolumeStatus');
+  const display = () => { value.textContent = Math.round(Number(slider.value)*100) + '%'; };
+  slider.oninput = display;
+  slider.onchange = async () => {
+    slider.disabled = true;
+    try {
+      const settings = (await chrome.storage.local.get('vvSettings')).vvSettings || {};
+      await chrome.storage.local.set({vvSettings:{...settings,volume:slider.value}});
+      status.textContent = '保存しました / Saved';
+    } catch (_) { status.textContent = '保存失敗 / Save failed'; }
+    finally { slider.disabled = false; }
+  };
+  chrome.storage.local.get('vvSettings').then(data => {
+    const n = Number(data.vvSettings?.volume ?? 1);
+    slider.value = String(Number.isFinite(n) ? Math.max(0,Math.min(1,n)) : 1);
+    display();
+    slider.disabled = false;
+  }).catch(() => { status.textContent = '設定取得失敗 / Load failed'; });
+})();

@@ -36,7 +36,8 @@ async function vvWave(text, settings, signal) {
   query.speedScale = vvNumber(settings.speed,1,0.5,2);
   query.pitchScale = vvNumber(settings.pitch,0,-0.15,0.15);
   query.intonationScale = vvNumber(settings.intonation,1,0,2);
-  query.volumeScale = vvNumber(settings.volume,1,0,1);
+  // 音量は再生時に一度だけ適用し、合成済みの音声にも反映できるようにする。
+  query.volumeScale = 1;
   const result = await vvFetch('/synthesis?' + new URLSearchParams({speaker}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(query)},signal,settings.port);
   return result.blob();
 }
@@ -71,6 +72,11 @@ function vvPauseMedia(id, signal) {
 }
 if (typeof StartSpeech === 'function') {
   let job;
+  chrome.runtime.onMessage.addListener((request,sender) => {
+    if (request?.type !== 'VVSetVolume' || request.target !== 'offscreen' || sender.id !== chrome.runtime.id || sender.tab || !job || request.id !== job.id || !job.isVoicevox) return;
+    job.volume = vvNumber(request.volume,1,0,1);
+    if (job.audio) job.audio.volume = job.volume;
+  });
   const originalStop = StopSpeech;
   StopSpeech = () => {
     if (job) {
@@ -94,7 +100,7 @@ if (typeof StartSpeech === 'function') {
   };
   StartSpeech = (tabId,text,setting) => {
     StopSpeech();
-    const j = {abort:new AbortController(),paused:false,audio:null};
+    const j = {abort:new AbortController(),paused:false,audio:null,id:setting.id,isVoicevox:setting.vv?.engine === 'voicevox',volume:vvNumber(setting.vv?.volume,1,0,1)};
     job = j;
     currentSpeechTabId = tabId;
     const active = () => job === j && !j.abort.signal.aborted;
@@ -142,6 +148,7 @@ if (typeof StartSpeech === 'function') {
         const url = URL.createObjectURL(blob);
         try {
           const audio = new Audio(url);
+          audio.volume = j.volume;
           j.audio = audio;
           await new Promise((resolve,reject) => {
             let reported = false;

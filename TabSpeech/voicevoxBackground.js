@@ -13,10 +13,16 @@ GetSiteInfo = async () => {
   return Array.isArray(cached.siteInfo) ? cached.siteInfo.filter(Boolean) : [];
 };
 let vvKick;
+let vvBeforeManualStart = async () => {};
 const vvOriginalStart = RunStartSpeech;
 RunStartSpeech = (tabId,url,kickType) => {
-  vvKick = {tabId,at:Date.now()};
-  return vvOriginalStart(tabId,url,kickType);
+  const token = crypto.randomUUID();
+  const at = Date.now();
+  return vvSerial(async () => {
+    vvKick = {tabId,at};
+    await chrome.storage.session.set({vvManualRequest:token});
+    await vvOriginalStart(tabId,url,kickType,token);
+  });
 };
 let vvQueue = Promise.resolve();
 function vvSerial(task) {
@@ -39,6 +45,9 @@ async function vvBadge(error) {
 }
 SendStartSpeechEvent = (tabId, text, voiceSetting) => vvSerial(async () => {
   if (!Number.isInteger(tabId) || typeof text !== 'string' || !text.trim()) return;
+  const token = (await chrome.storage.session.get('vvManualRequest')).vvManualRequest;
+  if (!token || voiceSetting?.vvRequestId !== token) return;
+  await vvBeforeManualStart();
   const previous = await vvActive();
   await vvClose();
   if (previous && previous.tabId !== tabId) chromeTabsSendMessageWrap(previous.tabId, {type:'StopSpeech'});
@@ -59,6 +68,7 @@ SendStartSpeechEvent = (tabId, text, voiceSetting) => vvSerial(async () => {
   }
 });
 RunStopSpeech = tabId => vvSerial(async () => {
+  await chrome.storage.session.remove('vvManualRequest');
   const active = await vvActive();
   chromeTabsSendMessageWrap(tabId,{type:'StopSpeech'});
   if (active && active.tabId !== tabId) chromeTabsSendMessageWrap(active.tabId,{type:'StopSpeech'});
@@ -101,6 +111,16 @@ EndSpeechEventHandler = request => vvSerial(async () => {
   } else {
     chromeTabsSendMessageWrap(active.tabId,{type:'Speech_OnEnd',event:{}});
   }
+});
+// 保存したVOICEVOX音量を現在の発話へ反映する。発話IDで古い通知を除外する。
+chrome.storage.onChanged.addListener((changes,area) => {
+  if (area !== 'local' || !changes.vvSettings || changes.vvSettings.newValue?.volume === changes.vvSettings.oldValue?.volume) return;
+  vvSerial(async () => {
+    const active = await vvActive();
+    if (!active || !await hasOffscreenDocument()) return;
+    const settings = (await chrome.storage.local.get('vvSettings')).vvSettings || {};
+    await chrome.runtime.sendMessage({type:'VVSetVolume',target:'offscreen',id:active.id,volume:settings.volume});
+  });
 });
 // offscreenではruntimeメッセージだけを利用し、Native Messagingはworkerで実行する。
 chrome.runtime.onConnect.addListener(port => {
