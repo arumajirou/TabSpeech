@@ -1,5 +1,23 @@
 // 既存の本文抽出・辞書・操作経路を維持し、発話の寿命だけを直列化する。
 importScripts('background.js');
+// 起動時の既存更新は待たず、本文推定に利用できるキャッシュだけを返す。
+let vvSiteRefreshAt = Date.now();
+let vvSiteRefresh;
+GetSiteInfo = async () => {
+  const cached = await chrome.storage.local.get(['siteInfo','siteInfoFetchMillisecond']);
+  if (Date.now() - (cached.siteInfoFetchMillisecond || 0) > expireMillisecond &&
+      Date.now() - vvSiteRefreshAt > 60000 && !vvSiteRefresh) {
+    vvSiteRefreshAt = Date.now();
+    vvSiteRefresh = UpdateSiteInfoAsync().catch(() => {}).finally(() => { vvSiteRefresh = undefined; });
+  }
+  return Array.isArray(cached.siteInfo) ? cached.siteInfo.filter(Boolean) : [];
+};
+let vvKick;
+const vvOriginalStart = RunStartSpeech;
+RunStartSpeech = (tabId,url,kickType) => {
+  vvKick = {tabId,at:Date.now()};
+  return vvOriginalStart(tabId,url,kickType);
+};
 let vvQueue = Promise.resolve();
 function vvSerial(task) {
   vvQueue = vvQueue.then(task).catch(err => {
@@ -27,7 +45,9 @@ SendStartSpeechEvent = (tabId, text, voiceSetting) => vvSerial(async () => {
   const id = crypto.randomUUID();
   const vv = (await chrome.storage.local.get('vvSettings')).vvSettings || {};
   await vvBadge('');
-  await chrome.storage.session.set({vvActive:{id, tabId}});
+  const startedAt = vvKick?.tabId === tabId ? vvKick.at : Date.now();
+  vvKick = undefined;
+  await chrome.storage.session.set({vvActive:{id, tabId, startedAt}});
   try {
     await setupOffscreenDocument(speechHtmlPath);
     await chrome.runtime.sendMessage({type:'StartSpeech',target:'offscreen',tabId,speechText:text,voiceSetting:{...voiceSetting,vv,id}});
@@ -61,7 +81,14 @@ chrome.tabs.onRemoved.addListener(tabId => OnRemovedEventHandler(tabId));
 const vvOriginalBoundary = OnBoundaryEventHandler;
 OnBoundaryEventHandler = request => vvSerial(async () => {
   const active = await vvActive();
-  if (active && active.id === request.id && active.tabId === request.tabId) vvOriginalBoundary(request);
+  if (active && active.id === request.id && active.tabId === request.tabId) {
+    vvOriginalBoundary(request);
+    if (request.metrics) {
+      const vvLastTiming = {...request.metrics, totalMs:Date.now()-active.startedAt};
+      await chrome.storage.session.set({vvLastTiming});
+      console.info('TabSpeech latency', vvLastTiming);
+    }
+  }
 });
 EndSpeechEventHandler = request => vvSerial(async () => {
   const active = await vvActive();

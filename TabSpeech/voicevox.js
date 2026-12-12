@@ -9,7 +9,9 @@ function vvChunks(text) {
   let offset = 0, part = '';
   for (const ch of text) {
     part += ch;
-    if ('。！？!?\n'.includes(ch) || part.length >= 160) {
+    const first = chunks.length === 0;
+    const limit = first ? 64 : 160;
+    if ('。！？!?\n'.includes(ch) || (first && part.length >= 24 && '、，, '.includes(ch)) || part.length >= limit) {
       if (part.trim()) chunks.push({text:part,index:offset});
       offset += part.length;
       part = '';
@@ -35,6 +37,18 @@ async function vvWave(text, settings, signal) {
   query.volumeScale = vvNumber(settings.volume,1,0,1);
   const result = await vvFetch('/synthesis?' + new URLSearchParams({speaker}),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(query)},signal);
   return result.blob();
+}
+// 合成は常に1件ずつ。再生中は次の1件だけを保持する。
+async function* vvWaves(chunks, synth) {
+  const prepare = chunk => Promise.resolve().then(() => synth(chunk)).then(
+    value => ({value}), error => ({error, failed:true}));
+  let pending = chunks.length ? prepare(chunks[0]) : null;
+  for (let i = 0; i < chunks.length; i++) {
+    const result = await pending;
+    if (result.failed) throw result.error;
+    pending = i + 1 < chunks.length ? prepare(chunks[i + 1]) : null;
+    yield {chunk:chunks[i], blob:result.value};
+  }
 }
 function vvPauseMedia(id, signal) {
   return new Promise((resolve,reject) => {
@@ -106,11 +120,21 @@ if (typeof StartSpeech === 'function') {
         return;
       }
       let first = true;
-      for (const chunk of vvChunks(text)) {
+      const begin = performance.now();
+      let firstSynthesisMs = 0;
+      for await (const {chunk,blob} of vvWaves(vvChunks(text), async chunk => {
         await wait();
-        const blob = await vvWave(chunk.text,vv,j.abort.signal);
+        return vvWave(chunk.text,vv,j.abort.signal);
+      })) {
         await wait();
-        if (first && vv.pauseMedia === true) await vvPauseMedia(setting.id,j.abort.signal);
+        const isFirst = first;
+        let mediaMs = 0;
+        if (first) {
+          firstSynthesisMs = performance.now() - begin;
+          const mediaStart = performance.now();
+          if (vv.pauseMedia === true) await vvPauseMedia(setting.id,j.abort.signal);
+          mediaMs = performance.now() - mediaStart;
+        }
         first = false;
         await wait();
         const url = URL.createObjectURL(blob);
@@ -118,7 +142,13 @@ if (typeof StartSpeech === 'function') {
           const audio = new Audio(url);
           j.audio = audio;
           await new Promise((resolve,reject) => {
-            audio.onplaying = () => send('OnBoundary',{charIndex:chunk.index,event:{}});
+            let reported = false;
+            audio.onplaying = () => {
+              if (reported) return;
+              reported = true;
+              const metrics = isFirst ? {firstSynthesisMs:Math.round(firstSynthesisMs),mediaMs:Math.round(mediaMs),offscreenMs:Math.round(performance.now()-begin)} : undefined;
+              send('OnBoundary',{charIndex:chunk.index,event:{},metrics});
+            };
             const cancel = () => reject(new Error('CANCELLED'));
             j.abort.signal.addEventListener('abort',cancel,{once:true});
             const cleanup = () => j.abort.signal.removeEventListener('abort',cancel);
@@ -134,6 +164,9 @@ if (typeof StartSpeech === 'function') {
       }
       send('EndSpeech');
     };
-    run().catch(err => send('EndSpeech',{error:/^VOICEVOX_HTTP_\d{3}$/.test(err.message) ? err.message : err.message === 'MEDIA_PAUSE_FAILED' ? err.message : 'SPEECH_FAILED'}));
+    run().catch(err => {
+      send('EndSpeech',{error:/^VOICEVOX_HTTP_\d{3}$/.test(err.message) ? err.message : err.message === 'MEDIA_PAUSE_FAILED' ? err.message : 'SPEECH_FAILED'});
+      j.abort.abort();
+    });
   };
 }
