@@ -4,17 +4,16 @@ const autoPorts = new Map();
 const autoKey = 'vvAutoReadChatGPT';
 const autoOrigin = url => { try { return ['https://chatgpt.com','https://chat.openai.com'].includes(new URL(url).origin); } catch (_) { return false; } };
 function autoReply(record,message) { try { record.port.postMessage(message); } catch (_) {} }
-function autoCancelAll() {
-  for (const record of autoPorts.values()) { record.token = null; autoReply(record,{type:'cancel'}); }
+function autoCancelAll(except) {
+  for (const record of autoPorts.values()) {
+    if (record === except) continue;
+    const token = record.token;
+    record.token = null;
+    autoReply(record,{type:'cancel',token});
+  }
 }
-const autoManualStart = SendStartSpeechEvent;
-SendStartSpeechEvent = (...args) => { autoCancelAll(); return autoManualStart(...args); };
-const autoManualKick = RunStartSpeech;
-RunStartSpeech = (...args) => {
-  autoCancelAll();
-  vvSerial(async()=>{ if ((await vvActive())?.autoOwner) await vvClose(); });
-  return autoManualKick(...args);
-};
+// 手動発話は本文取得後、有効な要求IDの確認を済ませてから自動発話を取り消す。
+vvBeforeManualStart = async () => autoCancelAll();
 const autoManualStop = RunStopSpeech;
 RunStopSpeech = (...args) => { autoCancelAll(); return autoManualStop(...args); };
 OnBoundaryEventHandler = request => vvSerial(async()=>{
@@ -77,8 +76,21 @@ chrome.runtime.onConnect.addListener(port=>{
         const settings = await chrome.storage.local.get([autoKey,'vvSettings']);
         const tab = await chrome.tabs.get(record.tabId);
         const win = await chrome.windows.get(tab.windowId);
-        if (record.token !== message.token || settings[autoKey] !== true || settings.vvSettings?.engine !== 'voicevox' || !tab.active || !win.focused || !autoOrigin(tab.url)) { fail('AUTO_NOT_ALLOWED'); return; }
-        if (await vvActive()) { fail('AUTO_BUSY'); return; }
+        const first = record.lastSeq === 0;
+        if (record.token !== message.token || settings[autoKey] !== true || settings.vvSettings?.engine !== 'voicevox' || !autoOrigin(tab.url) || (first && (!tab.active || !win.focused))) { fail('AUTO_NOT_ALLOWED'); return; }
+        const previous = await vvActive();
+        if (record.token !== message.token) { fail('AUTO_CANCELLED'); return; }
+        if (!first && previous) { fail('AUTO_BUSY'); return; }
+        if (first) {
+          // 新規発話のみが割り込み可能。以前のキューと遅延した手動要求は復活させない。
+          autoCancelAll(record);
+          await chrome.storage.session.remove('vvManualRequest');
+          vvKick = undefined;
+          if (previous) {
+            await vvClose();
+            if (!previous.autoOwner) chromeTabsSendMessageWrap(previous.tabId,{type:'StopSpeech'});
+          }
+        }
         if (record.token !== message.token) { fail('AUTO_CANCELLED'); return; }
         record.lastSeq = message.seq;
         const id = crypto.randomUUID();

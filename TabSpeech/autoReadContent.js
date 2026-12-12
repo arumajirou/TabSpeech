@@ -77,7 +77,10 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
     port = own;
     own.onMessage.addListener(message => {
       if (port !== own) return;
-      if (message.type === 'cancel') { cancel(false); return; }
+      if (message.type === 'cancel') {
+        if (message.token === (turn?.token ?? null)) cancel(false);
+        return;
+      }
       if (message.type !== 'result' || message.token !== turn?.token || message.seq !== busy) return;
       busy = null;
       if (!message.ok) { cancel(); label('停止: ' + (message.error || 'FAILED')); return; }
@@ -127,7 +130,7 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
     if (!turn) return;
     if (Date.now()-turn.lastScan < 200) return;
     turn.lastScan = Date.now();
-    if (!enabled || document.visibilityState !== 'visible' || Date.now() > turn.until) { cancel(); return; }
+    if (!enabled || (document.hidden && turn.seq === 0) || Date.now() > turn.until) { cancel(); return; }
     if (location.pathname !== turn.route) {
       if (turn.route === '/' && /^\/c\/[^/]+$/.test(location.pathname)) turn.route = location.pathname;
       else { cancel(); return; }
@@ -193,7 +196,7 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
     const entries = nodes().filter(n => role(n) === 'assistant' && visible(n)).map(node=>({node,id:id(node),modern:modern(node)}));
     if (autoFreshResponse(entries,draft.oldIds,draft.anchor)) arm(draft);
   }
-  document.addEventListener('visibilitychange',()=>{ if (document.hidden) cancel(); });
+  document.addEventListener('visibilitychange',()=>{ if (document.hidden && !turn?.seq) cancel(); });
   const observer = new MutationObserver(()=>{
     if ((turn || draft) && !scheduled) scheduled = setTimeout(()=>{ scheduled = undefined; if (turn) scan(); else detectDraftResponse(); },250);
   });

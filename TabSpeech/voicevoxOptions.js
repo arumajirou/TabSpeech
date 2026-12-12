@@ -88,7 +88,8 @@ el('test').onclick = async () => {
   try {
     const settings = readSettings();
     if (loadedPort !== settings.port || !settings.speaker) throw new Error('Select a speaker');
-    const blob = await vvWave('こんにちは。音声の読み上げテストです。',settings,own.signal);
+    const text = el('vvTestText')?.value?.trim() || 'こんにちは。音声の読み上げテストです。';
+    const blob = await vvWave(text.slice(0,1000),settings,own.signal);
     if (own.signal.aborted) return;
     previewUrl = URL.createObjectURL(blob);
     preview = new Audio(previewUrl);

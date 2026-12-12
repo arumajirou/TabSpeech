@@ -233,7 +233,7 @@ async function QueryTabIdToUrl(tabId){
   });
 }
 
-async function RunStartSpeech(tabId, url, kickType){
+async function RunStartSpeech(tabId, url, kickType, vvRequestId){
   if(typeof(url) == "undefined"){
     url = await QueryTabIdToUrl(tabId);
   }
@@ -243,9 +243,11 @@ async function RunStartSpeech(tabId, url, kickType){
   chrome.storage.local.get([
     "lang", "voice", "pitch", "rate", "volume"
     , "isScrollEnabled", "isAutopagerizeContinueEnabled", "scrollPositionRatio", "scrollDeadZoneRatio"
-  ], (localStorage) => {
+  ], async (localStorage) => {
+    if (vvRequestId && (await chrome.storage.session.get('vvManualRequest')).vvManualRequest !== vvRequestId) return;
     chromeTabsSendMessageWrap(tabId, {
       "type": kickType,
+      vvRequestId,
       "SiteInfoArray": siteInfoArray,
       "lang": localStorage["lang"],
       "voice": localStorage["voice"],

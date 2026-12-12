@@ -344,8 +344,9 @@ function loadSettings(voices){
   });
 }
 
-function clearSettings(){
-  chrome.storage.local.clear();
+async function clearSettings(){
+  // オリジナル設定だけを初期化し、VOICEVOX・自動読み上げ・稼働中の管理状態は保持する。
+  await chrome.storage.local.remove(['lang','voice','pitch','rate','volume','isScrollEnabled','scrollPositionRatio','scrollDeadZoneRatio','isAutopagerizeContinueEnabled','convertTableURL','regexpConvertTableURL','startSpeechClickTarget','stopSpeechClickTarget','isDelayAutoScrollEnabled','fabDisplayMode','touchGestureMode','forceTextSelection','convertTable','regexpConvertTable','convertTableFetchMillisecond']);
   location.reload();
 }
 
@@ -434,6 +435,7 @@ async function init(){
 };
 
 document.getElementById('configureShortcuts').onclick = function(e) {
+  e.preventDefault();
   chrome.tabs.update({ url: 'chrome://extensions/shortcuts' });
 };
 
