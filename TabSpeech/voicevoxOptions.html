@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><title>TabSpeech VOICEVOX</title>
+<h1>TabSpeech VOICEVOX</h1>
+<p><a href="options.html">従来の設定 / Original settings</a></p>
+<p><label>音声エンジン / Engine <select id="engine"><option value="web">Web Speech API</option><option value="voicevox">VOICEVOX</option></select></label></p>
+<p>API: http://127.0.0.1:50021</p>
+<p><label>話者 / Speaker <select id="speaker"></select></label> <button id="reload">話者一覧取得 / Reload</button></p>
+<p><label>速度 / Speed <input id="speed" type="number" min="0.5" max="2" step="0.05" value="1"></label></p>
+<p><label>音高 / Pitch <input id="pitch" type="number" min="-0.15" max="0.15" step="0.01" value="0"></label></p>
+<p><label>抑揚 / Intonation <input id="intonation" type="number" min="0" max="2" step="0.05" value="1"></label></p>
+<p><label>音量 / Volume <input id="volume" type="number" min="0" max="1" step="0.05" value="1"></label></p>
+<p><label><input id="pauseMedia" type="checkbox">読み上げ開始時にブラウザ動画を一時停止 / Pause browser media (Linux native host)</label></p>
+<p>自動再開なし / No automatic resume</p>
+<p><button id="save">保存 / Save</button> <button id="test">VOICEVOX 試聴 / Preview</button> <button id="stop">試聴停止 / Stop preview</button></p>
+<p id="status" role="status"></p>
+<script src="voicevox.js"></script><script src="voicevoxOptions.js"></script>
+</html>
