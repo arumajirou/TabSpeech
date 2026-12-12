@@ -21,12 +21,13 @@ function setup() {
       tabs:{get:async id=>({id,active:tabs.get(id),windowId:id,url:'https://chatgpt.com/c/test'})},windows:{get:async()=>({focused:true})}}
   });
   vm.runInContext(source,ctx);
-  function port(id) {
+  function port(id,armed=true) {
     let receive;const replies=[];tabs.set(id,true);
     listener({name:'vv-auto-chatgpt',sender:{frameId:0,tab:{id},url:'https://chatgpt.com/c/test'},postMessage:m=>replies.push(m),onDisconnect:{addListener(){}},onMessage:{addListener:fn=>{receive=fn;}}});
     const token=String(id).padStart(36,'0');
-    receive({type:'arm',token});
-    return {token,replies,ready:()=>tail,send:(seq)=>{receive({type:'segment',token,seq,text:'テスト。'});return tail;}};
+    const arm = ()=>receive({type:'arm',token});
+    if (armed) arm();
+    return {token,replies,arm,ready:()=>tail,send:(seq)=>{receive({type:'segment',token,seq,text:'テスト。'});return tail;}};
   }
   return {port,events,tabs,ctx,active:()=>active,setActive:v=>{active=v;},manual:()=>manualRequest,finish:()=>ctx.EndSpeechEventHandler({id:active.id,tabId:active.tabId})};
 }
@@ -65,4 +66,23 @@ test('armed active tab receives ready and can start after moving to another tab'
   assert.ok(a.replies.some(m=>m.type==='ready' && m.token===a.token));
   s.tabs.set(1,false);await a.send(1);
   assert.equal(s.active().tabId,1);
+});
+test('older queued first segment does not cancel a newer armed tab',async()=>{
+  const s=setup();const a=s.port(1);await a.ready();
+  const starting=a.send(1);
+  const b=s.port(2);
+  await starting;await b.ready();
+  assert.equal(b.replies.some(m=>m.type==='cancel'),false);
+  await b.send(1);
+  assert.deepEqual(s.events,[['start',1],['close',1],['start',2]]);
+  await a.send(2);
+  assert.equal(a.replies.at(-1).error,'AUTO_CANCELLED');
+  assert.equal(s.active().tabId,2);
+});
+test('first segment does not cancel an idle tab preparing a new question',async()=>{
+  const s=setup();const idle=s.port(2,false);const a=s.port(1);
+  await a.send(1);
+  assert.equal(idle.replies.some(m=>m.type==='cancel'),false);
+  idle.arm();await idle.ready();await idle.send(1);
+  assert.deepEqual(s.events,[['start',1],['close',1],['start',2]]);
 });

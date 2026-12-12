@@ -1,12 +1,13 @@
 // 手動読み上げを維持し、自動発話は同じ排他キューに追加する。
 importScripts('voicevoxBackground.js');
 const autoPorts = new Map();
+let autoOrder = 0;
 const autoKey = 'vvAutoReadChatGPT';
 const autoOrigin = url => { try { return ['https://chatgpt.com','https://chat.openai.com'].includes(new URL(url).origin); } catch (_) { return false; } };
 function autoReply(record,message) { try { record.port.postMessage(message); } catch (_) {} }
-function autoCancelAll(except) {
+function autoCancelAll(except, through = Infinity) {
   for (const record of autoPorts.values()) {
-    if (record === except) continue;
+    if (record === except || (through !== Infinity && (!record.token || record.order > through))) continue;
     const token = record.token;
     record.token = null;
     autoReply(record,{type:'cancel',token});
@@ -51,7 +52,7 @@ chrome.runtime.onConnect.addListener(port=>{
   if (port.name !== 'vv-auto-chatgpt') return;
   const sender = port.sender;
   if (sender?.frameId !== 0 || !Number.isInteger(sender?.tab?.id) || !autoOrigin(sender.url)) { port.disconnect(); return; }
-  const record = {port,owner:crypto.randomUUID(),tabId:sender.tab.id,token:null,lastSeq:0,authorized:false};
+  const record = {port,owner:crypto.randomUUID(),tabId:sender.tab.id,token:null,lastSeq:0,authorized:false,order:0};
   autoPorts.set(record.owner,record);
   port.onDisconnect.addListener(()=>{
     record.token = null; autoPorts.delete(record.owner); autoClose(record);
@@ -60,7 +61,7 @@ chrome.runtime.onConnect.addListener(port=>{
     if (!message || typeof message.token !== 'string' || message.token.length !== 36) return;
     if (message.type === 'arm') {
       const prior = record.token;
-      record.token = message.token; record.lastSeq = 0; record.authorized = false;
+      record.token = message.token; record.lastSeq = 0; record.authorized = false; record.order = ++autoOrder;
       if (prior) autoClose(record,prior);
       vvSerial(async()=>{
         if (record.token !== message.token) return;
@@ -91,7 +92,8 @@ chrome.runtime.onConnect.addListener(port=>{
         if (!first && previous) { fail('AUTO_BUSY'); return; }
         if (first) {
           // 新規発話のみが割り込み可能。以前のキューと遅延した手動要求は復活させない。
-          autoCancelAll(record);
+          // 古い発話要求が遅れて処理されても、新しい準備中の要求は取り消さない。
+          autoCancelAll(record,record.order);
           await chrome.storage.session.remove('vvManualRequest');
           vvKick = undefined;
           if (previous) {
@@ -106,6 +108,7 @@ chrome.runtime.onConnect.addListener(port=>{
         await chrome.storage.session.set({vvActive:{id,tabId:record.tabId,startedAt:Date.now(),autoOwner:record.owner,autoToken:message.token,autoSeq:message.seq}});
         await setupOffscreenDocument(speechHtmlPath);
         await chrome.runtime.sendMessage({type:'StartSpeech',target:'offscreen',tabId:record.tabId,speechText:message.text,voiceSetting:{vv:settings.vvSettings,id}});
+        if (first) await chrome.storage.session.set({vvAutoLastStart:{tabId:record.tabId,previousTabId:previous?.tabId ?? null,order:record.order,at:Date.now()}});
       } catch (_) {
         offScreenDocumentCreating = null;
         if ((await vvActive())?.autoOwner === record.owner) await vvClose();
