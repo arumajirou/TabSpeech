@@ -51,7 +51,7 @@ chrome.runtime.onConnect.addListener(port=>{
   if (port.name !== 'vv-auto-chatgpt') return;
   const sender = port.sender;
   if (sender?.frameId !== 0 || !Number.isInteger(sender?.tab?.id) || !autoOrigin(sender.url)) { port.disconnect(); return; }
-  const record = {port,owner:crypto.randomUUID(),tabId:sender.tab.id,token:null,lastSeq:0};
+  const record = {port,owner:crypto.randomUUID(),tabId:sender.tab.id,token:null,lastSeq:0,authorized:false};
   autoPorts.set(record.owner,record);
   port.onDisconnect.addListener(()=>{
     record.token = null; autoPorts.delete(record.owner); autoClose(record);
@@ -60,8 +60,17 @@ chrome.runtime.onConnect.addListener(port=>{
     if (!message || typeof message.token !== 'string' || message.token.length !== 36) return;
     if (message.type === 'arm') {
       const prior = record.token;
-      record.token = message.token; record.lastSeq = 0;
+      record.token = message.token; record.lastSeq = 0; record.authorized = false;
       if (prior) autoClose(record,prior);
+      vvSerial(async()=>{
+        if (record.token !== message.token) return;
+        try {
+          const tab = await chrome.tabs.get(record.tabId);
+          if (record.token !== message.token) return;
+          record.authorized = tab.active && autoOrigin(tab.url);
+        } catch (_) {}
+        if (record.token === message.token) autoReply(record,{type:'ready',token:message.token});
+      });
       return;
     }
     if (message.type === 'cancel') {
@@ -75,9 +84,8 @@ chrome.runtime.onConnect.addListener(port=>{
       try {
         const settings = await chrome.storage.local.get([autoKey,'vvSettings']);
         const tab = await chrome.tabs.get(record.tabId);
-        const win = await chrome.windows.get(tab.windowId);
         const first = record.lastSeq === 0;
-        if (record.token !== message.token || settings[autoKey] !== true || settings.vvSettings?.engine !== 'voicevox' || !autoOrigin(tab.url) || (first && (!tab.active || !win.focused))) { fail('AUTO_NOT_ALLOWED'); return; }
+        if (record.token !== message.token || settings[autoKey] !== true || settings.vvSettings?.engine !== 'voicevox' || !autoOrigin(tab.url) || (first && !record.authorized && !tab.active)) { fail('AUTO_NOT_ALLOWED'); return; }
         const previous = await vvActive();
         if (record.token !== message.token) { fail('AUTO_CANCELLED'); return; }
         if (!first && previous) { fail('AUTO_BUSY'); return; }

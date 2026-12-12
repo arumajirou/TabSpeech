@@ -26,7 +26,7 @@ function setup() {
     listener({name:'vv-auto-chatgpt',sender:{frameId:0,tab:{id},url:'https://chatgpt.com/c/test'},postMessage:m=>replies.push(m),onDisconnect:{addListener(){}},onMessage:{addListener:fn=>{receive=fn;}}});
     const token=String(id).padStart(36,'0');
     receive({type:'arm',token});
-    return {token,replies,send:(seq)=>{receive({type:'segment',token,seq,text:'テスト。'});return tail;}};
+    return {token,replies,ready:()=>tail,send:(seq)=>{receive({type:'segment',token,seq,text:'テスト。'});return tail;}};
   }
   return {port,events,tabs,ctx,active:()=>active,setActive:v=>{active=v;},manual:()=>manualRequest,finish:()=>ctx.EndSpeechEventHandler({id:active.id,tabId:active.tabId})};
 }
@@ -58,4 +58,11 @@ test('manual start hook invalidates accepted automatic token',async()=>{
   const s=setup();const a=s.port(1);await a.send(1);await s.finish();
   await s.ctx.vvBeforeManualStart();await a.send(2);
   assert.equal(a.replies.at(-1).error,'AUTO_CANCELLED');
+});
+test('armed active tab receives ready and can start after moving to another tab',async()=>{
+  const s=setup();const a=s.port(1);
+  await a.ready();
+  assert.ok(a.replies.some(m=>m.type==='ready' && m.token===a.token));
+  s.tabs.set(1,false);await a.send(1);
+  assert.equal(s.active().tabId,1);
 });

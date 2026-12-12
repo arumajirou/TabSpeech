@@ -79,7 +79,7 @@ test('content integration registers window capture and arms on a trusted compose
   const chrome = {runtime:{connect:()=>port},storage:{local:{get:async()=>({vvAutoReadChatGPT:true})},onChanged:{addListener(){}}}};
   vm.runInNewContext(fs.readFileSync(require.resolve('../TabSpeech/autoReadContent.js'),'utf8'),{document,window,chrome,location:{pathname:'/c/test'},crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000000'},MutationObserver:class {observe(){}},setInterval:()=>1,clearInterval(){},clearTimeout(){},console});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(button.dataset.vvAutoRevision,'dom-v3');
+  assert.equal(button.dataset.vvAutoRevision,'dom-v4');
   assert.equal(handlers.get('keydown').capture,true);
   handlers.get('keydown').fn({isTrusted:true,key:'Enter',target:{closest:()=>true}});
   assert.equal(posted[0].type,'arm');
