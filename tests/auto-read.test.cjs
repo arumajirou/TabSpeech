@@ -68,3 +68,20 @@ test('idle tail flush does not finalize the response or repeat it',()=>{
   assert.deepEqual(c.update('末尾',false,true),[]);
   assert.deepEqual(c.update('末尾。次の文。',true),['。次の文。']);
 });
+test('content integration registers window capture and arms on a trusted composer Enter',async()=>{
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const handlers = new Map(), posted = [];
+  const button = {style:{},dataset:{},textContent:''};
+  const port = {postMessage:m=>posted.push(m),onMessage:{addListener(){}},onDisconnect:{addListener(){}}};
+  const document = {visibilityState:'visible',hidden:false,body:{append(){}},createElement:()=>button,querySelectorAll:()=>[],addEventListener(){}};
+  const window = {addEventListener:(name,fn,capture)=>handlers.set(name,{fn,capture})};
+  const chrome = {runtime:{connect:()=>port},storage:{local:{get:async()=>({vvAutoReadChatGPT:true})},onChanged:{addListener(){}}}};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../TabSpeech/autoReadContent.js'),'utf8'),{document,window,chrome,location:{pathname:'/c/test'},crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000000'},MutationObserver:class {observe(){}},setInterval:()=>1,clearInterval(){},clearTimeout(){},console});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(button.dataset.vvAutoRevision,'dom-v3');
+  assert.equal(handlers.get('keydown').capture,true);
+  handlers.get('keydown').fn({isTrusted:true,key:'Enter',target:{closest:()=>true}});
+  assert.equal(posted[0].type,'arm');
+  assert.match(button.textContent,/送信検知/);
+});

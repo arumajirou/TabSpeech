@@ -55,15 +55,17 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
   const buttonMatches = (button, pattern) => [button.getAttribute('aria-label'),button.getAttribute('title')].some(v => v && pattern.test(v.trim()));
   const isGenerating = () => [...document.querySelectorAll('button')].some(b => visible(b) && !b.disabled && (b.matches('[data-testid="stop-button"],[data-testid="stop-streaming-button"]') || buttonMatches(b,/^(stop generating|stop responding|stop response|生成を停止(?:する)?|回答を停止(?:する)?|応答を停止(?:する)?)$/i)));
   const latestUser = list => list.filter(n => role(n) === 'user').at(-1);
-  let enabled = false, port, turn, timer, scheduled, pending = [], busy = null;
+  let enabled = false, port, turn, timer, scheduled, draft, pending = [], busy = null;
   const button = document.createElement('button');
   button.type = 'button';
+  button.dataset.vvAutoRevision = 'dom-v3';
+  button.title = 'TabSpeech auto-read dom-v3';
   button.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483647;background:#303030;color:white;border:1px solid #888;border-radius:8px;padding:8px 12px;font:14px sans-serif;';
   document.body.append(button);
   const label = suffix => { const text = 'TabSpeech 自動読み上げ: ' + (enabled ? 'ON' : 'OFF') + (suffix ? ' (' + suffix + ')' : ''); if (button.textContent !== text) button.textContent = text; };
   function cancel(notify = true) {
     const token = turn?.token;
-    turn = undefined; pending = []; busy = null;
+    turn = undefined; draft = undefined; pending = []; busy = null;
     clearInterval(timer); timer = undefined;
     clearTimeout(scheduled); scheduled = undefined;
     if (notify && token && port) { try { port.postMessage({type:'cancel',token}); } catch (_) {} }
@@ -105,18 +107,21 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
       return copy.textContent;
     }).join('\n').replace(/[ \t\r]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{2,}/g,'\n').trim();
   }
-  function arm() {
+  function snapshot() {
+    const list = nodes();
+    return {route:location.pathname,userBefore:id(latestUser(list)),anchor:id(list.filter(n => role(n) === 'assistant' && visible(n)).at(-1)),oldIds:new Set(list.map(id).filter(Boolean)),at:Date.now()};
+  }
+  function arm(baseline = snapshot()) {
     if (!enabled || document.visibilityState !== 'visible') return;
     if (turn && !turn.assistant && Date.now()-turn.armedAt < 750) return;
     cancel();
     try {
       connect();
-      const list = nodes();
-      turn = {token:crypto.randomUUID(),seq:0,route:location.pathname,userBefore:id(latestUser(list)),user:null,assistant:null,anchor:id(list.filter(n => role(n) === 'assistant').at(-1)),oldIds:new Set(list.map(id).filter(Boolean)),cursor:new AutoReadCursor(),until:Date.now()+300000,lastText:'',changedAt:Date.now(),sawGenerating:false,lastScan:0,armedAt:Date.now(),heartbeat:Date.now()};
+      turn = {token:crypto.randomUUID(),seq:0,route:baseline.route,userBefore:baseline.userBefore,user:null,assistant:null,anchor:baseline.anchor,oldIds:baseline.oldIds,cursor:new AutoReadCursor(),until:Date.now()+300000,lastText:'',changedAt:Date.now(),sawGenerating:false,lastScan:0,armedAt:Date.now(),heartbeat:Date.now()};
       port.postMessage({type:'arm',token:turn.token});
       timer = setInterval(scan,250);
       label('送信検知・回答待ち');
-    } catch (_) { cancel(false); }
+    } catch (err) { cancel(false); label('停止: 起動失敗'); console.warn('TabSpeech auto arm failed',err.name); }
   }
   function scan() {
     if (!turn) return;
@@ -164,19 +169,33 @@ if (typeof document !== 'undefined' && typeof chrome !== 'undefined') (() => {
     } catch (_) { cancel(); label('停止: 回答変更/上限'); }
   }
   // 実際の送信操作以降の新しいユーザー発言と回答だけを対象にする。
-  document.addEventListener('click',event => {
+  window.addEventListener('click',event => {
     const b = event.target.closest?.('button');
     if (!event.isTrusted || !b || b.disabled) return;
     const form = b.closest('form');
     if (b.matches('[data-testid="send-button"]') || buttonMatches(b,/^(send|send message|send prompt|送信|送信する|メッセージを送信(?:する)?)$/i) || (b.type === 'submit' && form?.querySelector(inputSelector))) arm();
   },true);
-  document.addEventListener('keydown',event => {
+  window.addEventListener('keydown',event => {
     if (event.isTrusted && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing && event.target.closest?.(inputSelector)) arm();
   },true);
-  document.addEventListener('submit',event=>{ if (event.isTrusted && event.target.querySelector?.(inputSelector)) arm(); },true);
+  window.addEventListener('submit',event=>{ if (event.isTrusted && event.target.querySelector?.(inputSelector)) arm(); },true);
+  // 入力操作を捕捉できても送信イベントが届かないUIのため、同一会話内の新規回答を補助検知する。
+  window.addEventListener('input',event=>{
+    if (!enabled || turn || !event.isTrusted || !event.target.closest?.(inputSelector) || document.hidden) return;
+    if (!draft || draft.route !== location.pathname || Date.now()-draft.at > 120000) draft = snapshot();
+    else draft.at = Date.now();
+  },true);
+  function detectDraftResponse() {
+    if (!draft || turn || !enabled || document.hidden) return;
+    if (draft.route !== location.pathname || Date.now()-draft.at > 120000) { draft = undefined; return; }
+    // 既存回答をアンカーにできない場合は、明示的な送信イベントを必須とする。
+    if (!draft.anchor) return;
+    const entries = nodes().filter(n => role(n) === 'assistant' && visible(n)).map(node=>({node,id:id(node),modern:modern(node)}));
+    if (autoFreshResponse(entries,draft.oldIds,draft.anchor)) arm(draft);
+  }
   document.addEventListener('visibilitychange',()=>{ if (document.hidden) cancel(); });
   const observer = new MutationObserver(()=>{
-    if (turn && !scheduled) scheduled = setTimeout(()=>{ scheduled = undefined; scan(); },250);
+    if ((turn || draft) && !scheduled) scheduled = setTimeout(()=>{ scheduled = undefined; if (turn) scan(); else detectDraftResponse(); },250);
   });
   observer.observe(document.body,{childList:true,characterData:true,subtree:true});
   button.onclick = async event => { if (event.isTrusted) await chrome.storage.local.set({[key]:!enabled}); };
